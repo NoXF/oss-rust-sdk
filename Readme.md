@@ -2,117 +2,109 @@
 
 [![Latest Version](https://img.shields.io/crates/v/oss-rust-sdk.svg)](https://crates.io/crates/oss-rust-sdk)
 
-It's an unofficial Rust port for https://github.com/aliyun/aliyun-oss-cpp-sdk, just implement core APIs of https://help.aliyun.com/document_detail/31977.html, everyone is welcome to submit a PR to implement which interface you need.
+An unofficial Aliyun OSS SDK with blocking and async object, bucket-listing, and async multipart APIs.
 
-# Getting Started
+## Toolchain and dependencies
 
-## List your_Buckets
-```rust
-use oss_rust_sdk::prelude::*;
-let oss_instance = OSS::new("your_AccessKeyId", "your_AccessKeySecret", "your_Endpoint", "your_Bucket");
-let list_buckets = oss_instance.list_bucket(None).unwrap();
+Development uses the current stable Rust toolchain (`rust-toolchain.toml`), verified with Rust 1.100.1. The crate requires Rust 1.100 or later and uses edition 2024. The example is a workspace member; `Cargo.lock` is checked in for reproducible development and CI builds.
 
-let id = list_buckets.id();
-let your_Buckets = list_buckets.buckets();
-let your_Bucket_names: Vec<&str> = your_Buckets.iter().map(|obj| obj.name()).collect();
+The default `native-tls` feature uses the platform TLS implementation. To use rustls:
+
+```toml
+[dependencies]
+oss-rust-sdk = { version = "0.11", default-features = false, features = ["rustls-tls"] }
 ```
 
-## Get Object
-```rust
+Without either TLS feature, only HTTP endpoints are supported. Endpoints without a scheme now default to HTTPS. Pass an explicit `http://` endpoint when HTTP is intended. Supply a regional endpoint without the bucket prefix, for example `https://oss-cn-hangzhou.aliyuncs.com`.
+
+## Signature compatibility
+
+The SDK supports **V1 and V4**. Existing `OSS::new` and `OSS::new_with_opts` calls keep V1 behavior. To opt into V4, use `OSS::new_v4` or `OSS::new_v4_with_opts` and specify the bucket region explicitly. There is no automatic fallback to V1 after an authentication error.
+
+```rust,no_run
+use oss_rust_sdk::{oss::OSS, async_object::AsyncObjectAPI};
+use std::{collections::HashMap, time::Duration};
+
+#[tokio::main]
+async fn main() -> Result<(), oss_rust_sdk::errors::Error> {
+    let oss = OSS::new_v4(
+        "access-key-id", "access-key-secret",
+        "https://oss-cn-hangzhou.aliyuncs.com", "bucket", "cn-hangzhou",
+    )?;
+    // With temporary credentials, attach the STS token:
+    // let oss = oss.with_security_token("security-token")?;
+    let data = oss.get_object("dir/file.txt", None::<HashMap<&str, &str>>, None).await?;
+    let url = oss.get_object_signed_url_v4("dir/file.txt", Duration::from_secs(3600))?;
+    Ok(())
+}
+```
+
+V4 applies to the existing blocking and async object, copy, list, and multipart request APIs. `set_bucket` on a V4 client is only appropriate for another bucket in the same region; create a new client for a different region. Region values are syntax-checked, but the SDK cannot verify the actual bucket region without contacting OSS. The existing endpoint format remains a regional endpoint without the bucket prefix; custom CNAME addressing and OSS CloudBox are not implemented.
+
+The new `get_object_signed_url_v4` generates GET URLs, requires a V4 client, and returns `Result<String, Error>`. Its `Duration` must be whole seconds in 1–604800 (7 days), or 1–43200 (12 hours) with an STS token. Temporary credentials may expire sooner; tokens are not automatically refreshed. **The old `ObjectAPI::get_object_signed_url` remains explicitly V1, even when called on a V4 client**, and still takes an absolute Unix timestamp. Migrate URL-generation calls to the new method when switching to V4.
+
+Alibaba Cloud has phased out V1 for new users and buckets. Retain V1 only for existing workloads that still accept it. See the [official migration guide](https://www.alibabacloud.com/help/en/oss/developer-reference/guidelines-for-upgrading-v1-signatures-to-v4-signatures) and [V4 URL rules](https://www.alibabacloud.com/help/en/oss/developer-reference/add-signatures-to-urls). Existing bucket contents do not need migration.
+
+## Blocking API
+
+Import only the blocking traits in blocking code. Do not call blocking methods from inside a Tokio async runtime; use the async API there.
+
+```rust,no_run
 use oss_rust_sdk::prelude::*;
 use std::collections::HashMap;
 
-let oss_instance = OSS::new("your_AccessKeyId", "your_AccessKeySecret", "your_Endpoint", "your_Bucket");
+fn main() -> Result<(), oss_rust_sdk::errors::Error> {
+    let oss = OSS::new("access-key-id", "access-key-secret", "https://oss-cn-hangzhou.aliyuncs.com", "bucket");
+    let buckets = oss.list_bucket(None::<HashMap<&str, Option<&str>>>)?;
+    for bucket in buckets.buckets() {
+        println!("{}", bucket.name());
+    }
 
-/// if have extra header
-let mut extra_header = HashMap::new();
-extra_header.insert("content-type", "text/plain");
-/// if have oss_sub_resource
-let mut oss_sub_resource = HashMap::new();
-oss_sub_resource.insert("acl", None);
-oss_sub_resource.insert("response-content-type", Some("ContentType"));
-
-let result = oss_instance.get_object("object", extar_header, oss_sub_resource);
-/// or you may just get object
-/// let result = oss_instance.get_object("object", None, None);
-assert_eq!(result.is_ok(), true);
-let buffer = result.unwrap();
-```
-
-## Get Object async
-```rust
-use oss_rust_sdk::oss::OSS;
-use oss_rust_sdk::async_object::*;
-use tokio::runtime::Runtime;
-
-fn async_get_object_demo() {
-    let oss_instance = OSS::new("your_AccessKeyId", "your_AccessKeySecret", "your_Endpoint", "your_Bucket");
-
-    let mut rt = Runtime::new().expect("failed to start runtime");
-
-    rt.block_on(async move {
-        let _ = oss_instance.get_object("objectName", None::<HashMap<&str, &str>>, None).await.unwrap();
-        println!("buffer = {:?}", String::from_utf8(result.unwrap()));
-    });
-}
-
-or
-
-async fn async_get_object_demo() -> Reuslt<String, Error> {
-    let oss_instance = OSS::new("your_AccessKeyId", "your_AccessKeySecret", "your_Endpoint", "your_Bucket");
-    let buf = oss_instance.async_get_object("objectName", None, None).await?;
-    String::from_utf8(buf)?
+    let body = oss.get_object("dir/file.txt", None::<HashMap<&str, &str>>, None)?;
+    oss.put_object_from_buffer(&body, "dir/copy.txt", None::<HashMap<&str, &str>>, None)?;
+    oss.put_object_from_file("local.txt", "dir/upload.txt", None::<HashMap<&str, &str>>, None)?;
+    // Copy sources include the source bucket and key.
+    oss.copy_object_from_object("/bucket/dir/file.txt", "dir/server-copy.txt", None::<HashMap<&str, &str>>, None)?;
+    oss.delete_object("dir/copy.txt")?;
+    Ok(())
 }
 ```
 
-## Put Object by file
-```rust
-use oss_rust_sdk::prelude::*;
-let filename = "filename";
-let oss_instance = OSS::new("your_AccessKeyId", "your_AccessKeySecret", "your_Endpoint", "your_Bucket");
-let result = oss_instance.put_object_from_file(filename, "object", None, None);
-assert_eq!(result.is_ok(), true)
+Object names and query parameters are supplied as raw text and encoded by the SDK. Copy-source headers must already contain a URL-encoded source path. `get_object_signed_url` accepts an absolute Unix expiration timestamp in seconds, not a duration.
+
+## Async API
+
+```rust,no_run
+use oss_rust_sdk::{async_object::AsyncObjectAPI, oss::OSS};
+use std::collections::HashMap;
+
+#[tokio::main]
+async fn main() -> Result<(), oss_rust_sdk::errors::Error> {
+    let oss = OSS::new("access-key-id", "access-key-secret", "https://oss-cn-hangzhou.aliyuncs.com", "bucket");
+    let body = oss.get_object("dir/file.txt", None::<HashMap<&str, &str>>, None).await?;
+    oss.put_object(&body, "dir/copy.txt", None::<HashMap<&str, &str>>, None).await?;
+    let objects = oss.list_object(None, HashMap::from([("prefix", Some("dir/"))])).await?;
+    for object in objects.contents() {
+        println!("{}", object.key());
+    }
+    Ok(())
+}
 ```
 
-## Put Ojbect by buffer
-```rust
-let buffer = "some thing you want put to oss";
-let oss_instance = OSS::new("your_AccessKeyId", "your_AccessKeySecret", "your_Endpoint", "your_Bucket");
-let result = oss_instance.put_object_from_buffer(buffer.as_bytes(), "object", None, None);
-assert_eq!(result.is_ok(), true)
+Use `oss_rust_sdk::async_service::ServiceAPI` for async bucket listing. `OSS::new_with_opts` accepts a timeout and connection-pool settings; timeout settings apply to both blocking and async requests. Blocking requests currently create a client per call, so pool reuse is limited to the async client. Automatic redirects are disabled for signed requests. `set_bucket` changes the target bucket.
+
+## Development
+
+```sh
+cargo test --workspace --locked
+cargo test -p oss-rust-sdk --no-default-features --features rustls-tls --locked
+cargo check -p oss-rust-sdk --no-default-features --locked
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo fmt --all -- --check
 ```
 
-## Pub Object Async
-```rust
-use oss_rust_sdk::oss::OSS;
-use oss_rust_sdk::async_object::*;
-
-let buffer = "test async put object from buffer";
-let oss_instance = OSS::new("your_AccessKeyId", "your_AccessKeySecret", "your_Endpoint", "your_Bucket");
-let mut headers = HashMap::new();
-headers.insert("content-type", "text/plain");
-
-oss_instance.put_object(buffer.as_bytes(),"your_object_name", headers,None).await?;
-```
-
-## Copy Object
-```rust
-use oss_rust_sdk::prelude::*;
-let oss_instance = OSS::new("your_AccessKeyId", "your_AccessKeySecret", "your_Endpoint", "your_Bucket");
-let result = oss_instance.copy_object_from_object("src_object", "dest_object", None, None);
-assert_eq!(result.is_ok(), true)
-```
-
-## Delete Ojbect
-```rust
-use oss_rust_sdk::prelude::*;
-let oss_instance = OSS::new("your_AccessKeyId", "your_AccessKeySecret", "your_Endpoint", "your_Bucket");
-let result = oss_instance.delete_object("object");
-assert_eq!(result.is_ok(), true)
-```
-
-You can use `oss_instance.set_bucket("your_Bucket")` to change specific bucket after create the oss instance.
+Tests use fixed signature fixtures, XML fixtures, and a local HTTP server. They do not require cloud credentials and do not modify remote OSS data. Real OSS integration and TLS handshakes against OSS still need a configured account and bucket.
 
 ## License
 
-- Apache License 2.0.
+Apache License 2.0.

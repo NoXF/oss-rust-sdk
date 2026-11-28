@@ -1,10 +1,8 @@
 use async_trait::async_trait;
-use reqwest::header::{HeaderMap, DATE};
 use std::collections::HashMap;
 
 use crate::prelude::ListBuckets;
 
-use super::auth::*;
 use super::errors::Error;
 use super::oss::OSS;
 
@@ -77,30 +75,11 @@ impl<'a> ServiceAPI for OSS<'a> {
         S: AsRef<str> + Send,
         R: Into<Option<HashMap<S, Option<S>>>> + Send,
     {
-        let resources_str = if let Some(r) = resources.into() {
-            self.get_resources_str(&r)
-        } else {
-            String::new()
-        };
-        let host = self.endpoint();
-        let date = self.date();
-
-        let mut headers = HeaderMap::new();
-        headers.insert(DATE, date.parse()?);
-        let authorization = self.oss_sign(
-            "GET",
-            self.key_id(),
-            self.key_secret(),
-            "",
-            "",
-            &resources_str,
-            &headers,
-        );
-        headers.insert("Authorization", authorization.parse()?);
+        let (host, headers) = self.build_service_request(resources.into())?;
 
         let resp = self.http_client.get(host).headers(headers).send().await?;
 
-        let body = resp.text().await?;
+        let body = resp.error_for_status()?.text().await?;
         let list_buckets = quick_xml::de::from_str::<ListBuckets>(&body)?;
 
         Ok(list_buckets)

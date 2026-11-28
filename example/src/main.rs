@@ -1,6 +1,5 @@
 use oss_rust_sdk::oss::*;
 use std::collections::HashMap;
-use std::str;
 use tokio::runtime::Runtime;
 
 fn main() {
@@ -22,7 +21,7 @@ fn get_object() {
     );
 
     let result = oss_instance.get_object("objectName", None::<HashMap<&str, &str>>, None);
-    assert_eq!(result.is_ok(), true);
+    assert!(result.is_ok());
     println!("text = {:?}", String::from_utf8(result.unwrap()));
 }
 
@@ -37,7 +36,7 @@ fn async_get_object() {
         "your_Bucket",
     );
 
-    let mut rt = Runtime::new().expect("failed to start runtime");
+    let rt = Runtime::new().expect("failed to start runtime");
 
     rt.block_on(async move {
         let buf = oss_instance
@@ -61,7 +60,7 @@ fn async_list_object() {
     let mut params = HashMap::new();
     params.insert("max-keys", Some("5"));
 
-    let mut rt = Runtime::new().expect("failed to start runtime");
+    let rt = Runtime::new().expect("failed to start runtime");
     rt.block_on(async move {
         let result = oss_instance.list_object(None, params).await.unwrap();
 

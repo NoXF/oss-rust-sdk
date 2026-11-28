@@ -106,27 +106,17 @@ pub trait AsyncObjectAPI {
     ///
     /// # Examples
     ///
-    ///  #[derive(Debug, Default, Serialize, Deserialize, PartialEq)]
-    ///  #[serde(rename_all = "PascalCase")]
-    ///  pub struct PartWrapper {
-    ///      pub part: Vec<Part>,
-    ///  }
-    ///
-    ///  #[derive(Debug, Serialize, Deserialize, PartialEq)]
-    ///  #[serde(rename_all = "PascalCase")]
-    ///  pub struct Part {
-    ///      part_number: usize,
-    ///      e_tag: String,
-    ///  }
-    ///
-    ///  let parts = CompleteDTO {
-    ///      part: vec![Part {
-    ///          part_number: 1,
-    ///          e_tag: "50BE5FACC702C5B945588031C6*****".to_string(),
-    ///      }],
-    ///  };
-    ///
-    ///  let body = quick_xml::se::to_string_with_root("CompleteMultipartUpload", &parts).unwrap();
+    /// ```
+    /// use serde::Serialize;
+    /// #[derive(Serialize)]
+    /// #[serde(rename_all = "PascalCase")]
+    /// struct Part { part_number: usize, #[serde(rename = "ETag")] e_tag: String }
+    /// #[derive(Serialize)]
+    /// #[serde(rename_all = "PascalCase")]
+    /// struct Parts { part: Vec<Part> }
+    /// let parts = Parts { part: vec![Part { part_number: 1, e_tag: "etag".into() }] };
+    /// let body = quick_xml::se::to_string_with_root("CompleteMultipartUpload", &parts).unwrap();
+    /// ```
     ///
     async fn complete_multi<S1, S2, H, R>(
         &self,
@@ -167,7 +157,7 @@ impl<'a> AsyncObjectAPI for OSS<'a> {
             self.build_request(RequestType::Get, String::new(), headers, resources)?;
 
         let resp = self.http_client.get(host).headers(headers).send().await?;
-        let body = resp.text().await?;
+        let body = resp.error_for_status()?.text().await?;
         let list_objects = quick_xml::de::from_str::<ListObjects>(&body)?;
 
         Ok(list_objects)
@@ -194,7 +184,7 @@ impl<'a> AsyncObjectAPI for OSS<'a> {
             Ok(resp.bytes().await?)
         } else {
             Err(Error::Object(ObjectError::GetError {
-                msg: format!("can not get object, status code: {}", resp.status()).into(),
+                msg: format!("can not get object, status code: {}", resp.status()),
             }))
         }
     }
@@ -226,12 +216,8 @@ impl<'a> AsyncObjectAPI for OSS<'a> {
         if resp.status().is_success() {
             Ok(())
         } else {
-            Err(Error::Object(ObjectError::DeleteError {
-                msg: format!(
-                    "can not put object, status code, status code: {}",
-                    resp.status()
-                )
-                .into(),
+            Err(Error::Object(ObjectError::PutError {
+                msg: format!("can not put object, status code: {}", resp.status()),
             }))
         }
     }
@@ -250,8 +236,7 @@ impl<'a> AsyncObjectAPI for OSS<'a> {
         H: Into<Option<HashMap<S3, S3>>> + Send,
         R: Into<Option<HashMap<S3, Option<S3>>>> + Send,
     {
-        let (host, mut headers) = self.build_request(RequestType::Put, dest, headers, resources)?;
-        headers.insert("x-oss-copy-source", src.as_ref().parse()?);
+        let (host, headers) = self.build_copy_request(src, dest, headers, resources)?;
 
         let resp = self.http_client.put(&host).headers(headers).send().await?;
 
@@ -259,7 +244,7 @@ impl<'a> AsyncObjectAPI for OSS<'a> {
             Ok(())
         } else {
             Err(Error::Object(ObjectError::CopyError {
-                msg: format!("can not copy object, status code: {}", resp.status()).into(),
+                msg: format!("can not copy object, status code: {}", resp.status()),
             }))
         }
     }
@@ -283,7 +268,7 @@ impl<'a> AsyncObjectAPI for OSS<'a> {
             Ok(())
         } else {
             Err(Error::Object(ObjectError::DeleteError {
-                msg: format!("can not delete object, status code: {}", resp.status()).into(),
+                msg: format!("can not delete object, status code: {}", resp.status()),
             }))
         }
     }
@@ -304,8 +289,8 @@ impl<'a> AsyncObjectAPI for OSS<'a> {
         if resp.status().is_success() {
             Ok(ObjectMeta::from_header_map(resp.headers())?)
         } else {
-            Err(Error::Object(ObjectError::DeleteError {
-                msg: format!("can not head object, status code: {}", resp.status()).into(),
+            Err(Error::Object(ObjectError::HeadError {
+                msg: format!("can not head object, status code: {}", resp.status()),
             }))
         }
     }
@@ -333,11 +318,7 @@ impl<'a> AsyncObjectAPI for OSS<'a> {
             Ok(res)
         } else {
             Err(Error::Object(ObjectError::PostError {
-                msg: format!(
-                    "init multi failed, status code, status code: {}",
-                    resp.status()
-                )
-                .into(),
+                msg: format!("init multi failed, status code: {}", resp.status()),
             }))
         }
     }
@@ -367,15 +348,19 @@ impl<'a> AsyncObjectAPI for OSS<'a> {
             .await?;
 
         if resp.status().is_success() {
-            let e_tag = resp.headers().get("ETag").unwrap().to_str().unwrap();
+            let e_tag = resp
+                .headers()
+                .get("ETag")
+                .and_then(|value| value.to_str().ok())
+                .ok_or_else(|| {
+                    Error::Object(ObjectError::PutError {
+                        msg: "upload response has a missing or invalid ETag".to_owned(),
+                    })
+                })?;
             Ok(e_tag.to_string())
         } else {
             Err(Error::Object(ObjectError::PutError {
-                msg: format!(
-                    "can not put object, status code, status code: {}",
-                    resp.status()
-                )
-                .into(),
+                msg: format!("can not put object, status code: {}", resp.status()),
             }))
         }
     }
@@ -410,11 +395,7 @@ impl<'a> AsyncObjectAPI for OSS<'a> {
             Ok(res)
         } else {
             Err(Error::Object(ObjectError::PostError {
-                msg: format!(
-                    "complete multi failed, status code, status code: {}",
-                    resp.status()
-                )
-                .into(),
+                msg: format!("complete multi failed, status code: {}", resp.status()),
             }))
         }
     }
@@ -445,11 +426,7 @@ impl<'a> AsyncObjectAPI for OSS<'a> {
             Ok(())
         } else {
             Err(Error::Object(ObjectError::DeleteError {
-                msg: format!(
-                    "abort multi failed, status code, status code: {}",
-                    resp.status()
-                )
-                .into(),
+                msg: format!("abort multi failed, status code: {}", resp.status()),
             }))
         }
     }

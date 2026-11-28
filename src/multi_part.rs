@@ -14,5 +14,6 @@ pub struct CompleteMultipartUploadResult {
     pub location: String,
     pub bucket: String,
     pub key: String,
+    #[serde(rename = "ETag")]
     pub e_tag: String,
 }

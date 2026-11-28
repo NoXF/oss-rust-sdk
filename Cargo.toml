@@ -1,32 +1,37 @@
 [package]
 name = "oss-rust-sdk"
-version = "0.10.0"
+version = "0.11.0"
 authors = ["NoXF <xianyou.cyq@gmail.com>"]
-edition = "2021"
-readme = "README.md"
+edition = "2024"
+rust-version = "1.100"
+readme = "Readme.md"
 description = "Aliyun OSS SDK"
 license = "Apache-2.0"
 repository = "https://github.com/NoXF/oss-rust-sdk"
 
 [dependencies]
-reqwest = { version = "0.11.13", features = ["blocking"], default-features = false, optional = true }
-base64 = "0.13"
-chrono = "0.4.20"
-log = "0.4.17"
-quick-xml = { version = "0.28.0", features = ["serialize"] }
-derive_more = "0.99.5"
-bytes = "1.0"
-async-trait = "0.1.53"
-httpdate = "1.0.2"
-hmac = "0.12"
-sha1 = "0.10"
-serde = { version = "1.0.156", features = ["derive"] }
+reqwest = { version = "0.13.5", features = ["blocking"], default-features = false }
+base64 = "0.23.1"
+quick-xml = { version = "0.42.0", features = ["serialize"] }
+derive_more = { version = "2.1.1", features = ["display"] }
+bytes = "1.12.2"
+async-trait = "0.1.92"
+httpdate = "1.0.3"
+hmac = "0.13.0"
+sha1 = "0.11.0"
+sha2 = "0.11.2"
+chrono = { version = "0.4.45", default-features = false, features = ["std"] }
+serde = { version = "1.0.229", features = ["derive"] }
 urlencoding = "2.1.3"
 
 [dev-dependencies]
-tokio = { version = "1.1", features = ["full"] }
+tokio = { version = "1.54.1", features = ["full"] }
 
 [features]
 default = [ "native-tls" ]
-native-tls = [ "reqwest/default-tls" ]
-rustls-tls = [ "reqwest/rustls-tls" ]
+native-tls = [ "reqwest/native-tls" ]
+rustls-tls = [ "reqwest/rustls" ]
+
+[workspace]
+members = ["example"]
+resolver = "3"

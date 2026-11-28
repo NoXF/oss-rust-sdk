@@ -1,14 +1,17 @@
+use derive_more::Display;
 use quick_xml::DeError;
 use quick_xml::Error as QxmlError;
+use reqwest::Error as ReqwestError;
 use reqwest::header::InvalidHeaderName as HttpInvalidHeaderNameError;
 use reqwest::header::InvalidHeaderValue as HttpInvalidHeaderValueError;
-use reqwest::Error as ReqwestError;
 use std::error::Error as StdError;
 use std::io::Error as IoError;
 use std::string::FromUtf8Error;
 
 #[derive(Debug, Display)]
 pub enum Error {
+    #[display("signing configuration: {_0}")]
+    Signing(String),
     Object(ObjectError),
     Io(IoError),
     String(FromUtf8Error),
@@ -68,17 +71,17 @@ impl From<DeError> for Error {
 
 #[derive(Debug, Display)]
 pub enum ObjectError {
-    #[display(fmt = "PUT ERROR: {}", msg)]
+    #[display("PUT ERROR: {msg}")]
     PutError { msg: String },
-    #[display(fmt = "GET ERROR: {}", msg)]
+    #[display("GET ERROR: {msg}")]
     GetError { msg: String },
-    #[display(fmt = "COPY ERROR: {}", msg)]
+    #[display("COPY ERROR: {msg}")]
     CopyError { msg: String },
-    #[display(fmt = "DELETE ERROR: {}", msg)]
+    #[display("DELETE ERROR: {msg}")]
     DeleteError { msg: String },
-    #[display(fmt = "HEAD ERROR: {}", msg)]
+    #[display("HEAD ERROR: {msg}")]
     HeadError { msg: String },
-    #[display(fmt = "POST ERROR: {}", msg)]
+    #[display("POST ERROR: {msg}")]
     PostError { msg: String },
 }
 

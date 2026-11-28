@@ -1,5 +1,5 @@
-use quick_xml::{events::Event, Reader};
-use reqwest::header::{HeaderMap, HeaderValue, DATE};
+use quick_xml::{Reader, events::Event};
+use reqwest::header::{DATE, HeaderMap, HeaderValue};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -30,6 +30,7 @@ impl CommonPrefix {
 #[serde(rename_all = "PascalCase")]
 pub struct ListObjects {
     name: String,
+    #[serde(default)]
     delimiter: String,
     prefix: String,
     marker: String,
@@ -43,6 +44,7 @@ pub struct ListObjects {
 }
 
 impl ListObjects {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         name: String,
         delimiter: String,
@@ -114,6 +116,7 @@ pub struct Object {
     key: String,
     last_modified: String,
     size: usize,
+    #[serde(rename = "ETag")]
     e_tag: String,
     r#type: String,
     storage_class: String,
@@ -231,6 +234,8 @@ pub trait ObjectAPI {
         H: Into<Option<HashMap<S2, S2>>>,
         R: Into<Option<HashMap<S2, Option<S2>>>>;
 
+    /// Legacy V1 GET URL with an absolute Unix expiration timestamp.
+    /// Always uses V1, even on a V4 client. For V4 use `OSS::get_object_signed_url_v4`.
     fn get_object_signed_url<S1>(&self, object_name: S1, expires: usize) -> String
     where
         S1: AsRef<str> + Send;
@@ -262,21 +267,28 @@ impl<'a> PrivateObjectAPI for OSS<'a> {
         let object_name = object_name.as_ref();
         let mut headers = HeaderMap::new();
         headers.insert(DATE, HeaderValue::from_str(&expires.to_string()).unwrap());
+        let token_query = self
+            .security_token()
+            .map(|token| format!("security-token={token}"));
         let signature = self.sign(
             RequestType::Get.as_str(),
             self.key_secret(),
             self.bucket(),
             object_name,
-            "",
+            token_query.as_deref().unwrap_or_default(),
             &headers,
         );
-        format!(
+        let mut path = format!(
             "/{}?Expires={}&OSSAccessKeyId={}&Signature={}",
-            urlencoding::encode(object_name),
+            crate::oss::encode_object_path(object_name),
             expires,
             urlencoding::encode(self.key_id()),
             urlencoding::encode(&signature)
-        )
+        );
+        if let Some(token) = self.security_token() {
+            path.push_str(&format!("&security-token={}", urlencoding::encode(token)));
+        }
+        path
     }
 }
 
@@ -290,12 +302,9 @@ impl<'a> ObjectAPI for OSS<'a> {
         let (host, headers) =
             self.build_request(RequestType::Get, String::new(), headers, resources)?;
 
-        let resp = reqwest::blocking::Client::new()
-            .get(&host)
-            .headers(headers)
-            .send()?;
+        let resp = self.blocking_client()?.get(&host).headers(headers).send()?;
 
-        let body = resp.text()?;
+        let body = resp.error_for_status()?.text()?;
         let list_objects = quick_xml::de::from_str::<ListObjects>(&body)?;
 
         Ok(list_objects)
@@ -316,10 +325,7 @@ impl<'a> ObjectAPI for OSS<'a> {
         let (host, headers) =
             self.build_request(RequestType::Get, object_name, headers, resources)?;
 
-        let mut resp = reqwest::blocking::Client::new()
-            .get(&host)
-            .headers(headers)
-            .send()?;
+        let mut resp = self.blocking_client()?.get(&host).headers(headers).send()?;
         let mut buf: Vec<u8> = vec![];
 
         if resp.status().is_success() {
@@ -327,7 +333,7 @@ impl<'a> ObjectAPI for OSS<'a> {
             Ok(buf)
         } else {
             Err(Error::Object(ObjectError::GetError {
-                msg: format!("can not get object, status code: {}", resp.status()).into(),
+                msg: format!("can not get object, status code: {}", resp.status()),
             }))
         }
     }
@@ -341,16 +347,16 @@ impl<'a> ObjectAPI for OSS<'a> {
         params.insert("acl", None);
         let result = String::from_utf8(self.get_object(object_name, None, Some(params))?)?;
         let mut reader = Reader::from_str(&result);
-        reader.trim_text(true);
+        reader.config_mut().trim_text(true);
         let mut grant = String::new();
 
         loop {
             match reader.read_event() {
-                Ok(Event::Start(ref e)) if e.name().as_ref() == b"Grant" => {
+                Ok(Event::Start(ref e)) if e.name().as_ref() == "Grant" => {
                     grant = reader.read_text(e.name())?.to_string();
                 }
                 Ok(Event::Eof) => break,
-                Err(e) => panic!("Error at position {}: {:?}", reader.buffer_position(), e),
+                Err(e) => return Err(e.into()),
                 _ => (),
             }
         }
@@ -363,10 +369,9 @@ impl<'a> ObjectAPI for OSS<'a> {
         S1: AsRef<str> + Send,
     {
         format!(
-            "https://{}.{}{}",
-            self.bucket(),
-            self.endpoint(),
-            self.generate_presigned_path(object_name, expires),
+            "{}{}",
+            self.host(self.bucket(), "", "").trim_end_matches('/'),
+            self.generate_presigned_path(object_name, expires)
         )
     }
 
@@ -389,7 +394,8 @@ impl<'a> ObjectAPI for OSS<'a> {
 
         let buf = load_file(file)?;
 
-        let resp = reqwest::blocking::Client::new()
+        let resp = self
+            .blocking_client()?
             .put(&host)
             .headers(headers)
             .body(buf)
@@ -399,7 +405,7 @@ impl<'a> ObjectAPI for OSS<'a> {
             Ok(())
         } else {
             Err(Error::Object(ObjectError::PutError {
-                msg: format!("can not put object, status code: {}", resp.status()).into(),
+                msg: format!("can not put object, status code: {}", resp.status()),
             }))
         }
     }
@@ -420,7 +426,8 @@ impl<'a> ObjectAPI for OSS<'a> {
         let (host, headers) =
             self.build_request(RequestType::Put, object_name, headers, resources)?;
 
-        let resp = reqwest::blocking::Client::new()
+        let resp = self
+            .blocking_client()?
             .put(&host)
             .headers(headers)
             .body(buf.to_owned())
@@ -430,7 +437,7 @@ impl<'a> ObjectAPI for OSS<'a> {
             Ok(())
         } else {
             Err(Error::Object(ObjectError::PutError {
-                msg: format!("can not put object, status code: {}", resp.status()).into(),
+                msg: format!("can not put object, status code: {}", resp.status()),
             }))
         }
     }
@@ -449,20 +456,15 @@ impl<'a> ObjectAPI for OSS<'a> {
         H: Into<Option<HashMap<S3, S3>>>,
         R: Into<Option<HashMap<S3, Option<S3>>>>,
     {
-        let (host, mut headers) =
-            self.build_request(RequestType::Put, object_name, headers, resources)?;
-        headers.insert("x-oss-copy-source", src.as_ref().parse()?);
+        let (host, headers) = self.build_copy_request(src, object_name, headers, resources)?;
 
-        let resp = reqwest::blocking::Client::new()
-            .put(&host)
-            .headers(headers)
-            .send()?;
+        let resp = self.blocking_client()?.put(&host).headers(headers).send()?;
 
         if resp.status().is_success() {
             Ok(())
         } else {
             Err(Error::Object(ObjectError::CopyError {
-                msg: format!("can not copy object, status code: {}", resp.status()).into(),
+                msg: format!("can not copy object, status code: {}", resp.status()),
             }))
         }
     }
@@ -475,7 +477,8 @@ impl<'a> ObjectAPI for OSS<'a> {
         let (host, headers) =
             self.build_request(RequestType::Delete, object_name, Some(headers), None)?;
 
-        let resp = reqwest::blocking::Client::new()
+        let resp = self
+            .blocking_client()?
             .delete(&host)
             .headers(headers)
             .send()?;
@@ -484,7 +487,7 @@ impl<'a> ObjectAPI for OSS<'a> {
             Ok(())
         } else {
             Err(Error::Object(ObjectError::DeleteError {
-                msg: format!("can not delete object, status code: {}", resp.status()).into(),
+                msg: format!("can not delete object, status code: {}", resp.status()),
             }))
         }
     }

@@ -1,7 +1,4 @@
-#[macro_use]
-extern crate derive_more;
-#[macro_use]
-extern crate log;
+#![doc = include_str!("../Readme.md")]
 
 pub mod async_object;
 pub mod async_service;
@@ -13,4 +10,8 @@ pub mod prelude;
 pub mod service;
 
 mod auth;
+mod auth_v4;
 mod utils;
+
+#[cfg(test)]
+mod tests;

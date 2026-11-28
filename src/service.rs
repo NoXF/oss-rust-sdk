@@ -1,10 +1,8 @@
-use reqwest::header::{HeaderMap, DATE};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 use crate::prelude::Owner;
 
-use super::auth::*;
 use super::errors::Error;
 use super::oss::OSS;
 
@@ -24,7 +22,7 @@ pub struct ListBuckets {
 
     owner: Owner,
 
-    #[serde(default)]
+    #[serde(default, with = "bucket_list")]
     buckets: Vec<Bucket>,
 }
 
@@ -156,35 +154,32 @@ impl<'a> ServiceAPI for OSS<'a> {
         S: AsRef<str>,
         R: Into<Option<HashMap<S, Option<S>>>>,
     {
-        let resources_str = if let Some(r) = resources.into() {
-            self.get_resources_str(&r)
-        } else {
-            String::new()
-        };
-        let host = self.endpoint();
-        let date = self.date();
+        let (host, headers) = self.build_service_request(resources.into())?;
 
-        let mut headers = HeaderMap::new();
-        headers.insert(DATE, date.parse()?);
-        let authorization = self.oss_sign(
-            "GET",
-            self.key_id(),
-            self.key_secret(),
-            "",
-            "",
-            &resources_str,
-            &headers,
-        );
-        headers.insert("Authorization", authorization.parse()?);
+        let resp = self.blocking_client()?.get(host).headers(headers).send()?;
 
-        let resp = reqwest::blocking::Client::new()
-            .get(host)
-            .headers(headers)
-            .send()?;
-
-        let body = resp.text()?;
+        let body = resp.error_for_status()?.text()?;
         let list_buckets = quick_xml::de::from_str::<ListBuckets>(&body)?;
 
         Ok(list_buckets)
+    }
+}
+
+mod bucket_list {
+    use super::Bucket;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    #[derive(Serialize, Deserialize)]
+    struct Wrapper {
+        #[serde(rename = "Bucket", default)]
+        buckets: Vec<Bucket>,
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Bucket>, D::Error> {
+        Ok(Wrapper::deserialize(d)?.buckets)
+    }
+    pub fn serialize<S: Serializer>(buckets: &[Bucket], s: S) -> Result<S::Ok, S::Error> {
+        Wrapper {
+            buckets: buckets.to_vec(),
+        }
+        .serialize(s)
     }
 }
