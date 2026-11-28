@@ -10,7 +10,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Install stable Rust
-        run: rustup update stable --profile minimal --component rustfmt --component clippy
+        run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
       - run: cargo fmt --all -- --check
       - run: cargo test --workspace --locked
       - run: cargo test -p oss-rust-sdk --no-default-features --features rustls-tls --locked
